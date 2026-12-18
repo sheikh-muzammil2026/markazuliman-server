@@ -1,5 +1,11 @@
 const express = require("express");
 const { ObjectId } = require("mongodb");
+const institutionConfig = require("../config/institutionConfig");
+const {
+  cleanString,
+  stripDangerousFields,
+} = require("../utils/validationHelpers");
+const { ensureStudentPortalAccount } = require("../utils/studentAccountHelper");
 
 function admissionRoutes(collections, helpers) {
   const router = express.Router();
@@ -18,20 +24,33 @@ function admissionRoutes(collections, helpers) {
    */
   router.post("/api/admissions", async (req, res) => {
     try {
-      const newApplication = req.body;
+      const sanitized = stripDangerousFields(req.body, [
+        "studentId",
+        "status",
+        "createdAt",
+      ]);
 
-      if (newApplication.sessionYear) {
-        newApplication.sessionYear = sanitizeYear(
-          newApplication.sessionYear,
-          "২০২৬",
-        );
+      const nameBn = cleanString(sanitized.studentNameBangla);
+      const nameEn = cleanString(sanitized.studentNameEnglish);
+      if (!nameBn && !nameEn) {
+        return res.status(400).json({
+          success: false,
+          message: "শিক্ষার্থীর নাম (বাংলা বা ইংরেজি) প্রদান করা আবশ্যক।",
+        });
       }
 
-      newApplication.studentId = "Pending"; // প্রারম্ভিক অবস্থায় Pending থাকবে
-      newApplication.status = "Pending";
-      newApplication.createdAt = new Date();
+      sanitized.studentNameBangla = nameBn;
+      sanitized.studentNameEnglish = nameEn;
+      sanitized.sessionYear = sanitizeYear(
+        sanitized.sessionYear,
+        institutionConfig.academics.currentSessionBn
+      );
+      sanitized.studentId = "Pending";
+      sanitized.status = "Pending";
+      sanitized.createdAt = new Date();
+      sanitized.updatedAt = new Date();
 
-      const result = await admissionCollection.insertOne(newApplication);
+      const result = await admissionCollection.insertOne(sanitized);
 
       res.status(201).json({
         success: true,
@@ -73,7 +92,15 @@ function admissionRoutes(collections, helpers) {
   router.patch("/api/admissions/:id", async (req, res) => {
     try {
       const id = req.params.id;
-      const { status } = req.body;
+      const status = cleanString(req.body?.status);
+
+      const allowedStatuses = ["Pending", "Approved", "Rejected"];
+      if (!allowedStatuses.includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "অকার্যকর স্ট্যাটাস মান (Pending, Approved বা Rejected হতে হবে)।",
+        });
+      }
 
       if (!ObjectId.isValid(id)) {
         return res
@@ -126,6 +153,8 @@ function admissionRoutes(collections, helpers) {
       if (result.modifiedCount === 1 || result.matchedCount === 1) {
         const updatedStudent = await admissionCollection.findOne(filter);
 
+        let portalAccountInfo = null;
+
         if (status === "Approved") {
           // Copy/update in studentsCollection
           const studentFilter = { studentId: updatedStudent.studentId };
@@ -140,6 +169,31 @@ function admissionRoutes(collections, helpers) {
             { $set: studentDoc },
             { upsert: true },
           );
+
+          // Automatically provision linked Student Portal account with default password = Student ID
+          try {
+            const savedStudent = await studentsCollection.findOne(studentFilter);
+            const provisioned = await ensureStudentPortalAccount({
+              student: savedStudent || updatedStudent,
+              collections,
+              helpers,
+              role: "student",
+              forceResetPasswordToDefault: false,
+            });
+            if (provisioned?.user) {
+              portalAccountInfo = {
+                studentId: provisioned.defaultPassword,
+                email: provisioned.user.email,
+                role: provisioned.user.role,
+                defaultPasswordIsStudentId: provisioned.passwordSetToDefault,
+              };
+            }
+          } catch (provisionErr) {
+            console.error(
+              "Auto student portal account creation warning:",
+              provisionErr?.message || provisionErr,
+            );
+          }
         } else {
           // If updated to a non-Approved status, remove from studentsCollection
           if (updatedStudent.studentId) {
@@ -151,8 +205,12 @@ function admissionRoutes(collections, helpers) {
 
         res.json({
           success: true,
-          message: `আবেদনটি সফলভাবে ${status === "Approved" ? "অনুমোদন" : "আপডেট"} করা হয়েছে।`,
+          message:
+            status === "Approved"
+              ? `আবেদনটি সফলভাবে অনুমোদন করা হয়েছে। শিক্ষার্থী আইডি: ${updatedStudent.studentId} (ডিফল্ট লগইন আইডি ও পাসওয়ার্ড: ${updatedStudent.studentId})`
+              : `আবেদনটি সফলভাবে আপডেট করা হয়েছে।`,
           studentId: updatedStudent.studentId,
+          portalAccount: portalAccountInfo,
         });
       } else {
         res

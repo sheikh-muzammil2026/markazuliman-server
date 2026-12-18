@@ -6,7 +6,9 @@ const cors = require("cors");
 // 1. Config & Utilities
 // const { corsOptions, handlePreflight } = require("./config/corsOptions");
 const { connectDB } = require("./config/db");
+const institutionConfig = require("./config/institutionConfig");
 const { createAuthHelpers } = require("./utils/authHelpers");
+const { createAuditMiddleware } = require("./middleware/auditMiddleware");
 const { errorHandler, notFoundHandler } = require("./middleware/errorHandler");
 
 // 2. Modular Feature Routers
@@ -24,6 +26,15 @@ const authRoutes = require("./routes/authRoutes");
 const routineRoutes = require("./routes/routineRoutes");
 const syllabusRoutes = require("./routes/syllabusRoutes");
 const resultRoutes = require("./routes/resultRoutes");
+const parentFeedbackRoutes = require("./routes/parentFeedbackRoutes");
+const adminDashboardRoutes = require("./routes/adminDashboardRoutes");
+const assistantRoutes = require("./routes/assistantRoutes");
+const portalRoutes = require("./routes/portalRoutes");
+const classTeacherRoutes = require("./routes/classTeacherRoutes");
+const auditLogRoutes = require("./routes/auditLogRoutes");
+const uploadRoutes = require("./routes/uploadRoutes");
+const verifyRoutes = require("./routes/verifyRoutes");
+const certificateRoutes = require("./routes/certificateRoutes");
 
 // 3. Domain Modules
 const administrationRoutes = require("./routes/administrationRoutes");
@@ -47,6 +58,9 @@ async function run() {
     // অথেনটিকেশন ও আরবেক (RBAC) হেল্পার
     const authHelpers = createAuthHelpers(collections);
 
+    // গ্লোবাল CRUD অডিট লগ মিডলওয়্যার (সকল CREATE / UPDATE / DELETE অপারেশন অটো-রেকর্ড করে)
+    app.use(createAuditMiddleware(database, collections, authHelpers));
+
     // Mount Modular Domain Feature Routers
     app.use(studentRoutes(collections, authHelpers, database));
     app.use(admissionRoutes(collections, authHelpers, database));
@@ -62,16 +76,25 @@ async function run() {
     app.use(routineRoutes(collections, authHelpers, database));
     app.use(syllabusRoutes(collections, authHelpers, database));
     app.use(resultRoutes(collections, authHelpers, database));
+    app.use(parentFeedbackRoutes(collections, authHelpers, database));
+    app.use(adminDashboardRoutes(collections, authHelpers, database));
+    app.use(assistantRoutes(collections, authHelpers, database));
+    app.use(portalRoutes(collections, authHelpers, database));
+    app.use(classTeacherRoutes(collections, authHelpers, database));
+    app.use(auditLogRoutes(collections, authHelpers, database));
+    app.use(uploadRoutes(collections, authHelpers, database));
+    app.use(verifyRoutes(collections, authHelpers, database));
+    app.use(certificateRoutes(collections, authHelpers, database));
 
     // Mount Existing Domain Modules
     administrationRoutes(app, database);
-    noticeRoutes(app, database);
+    noticeRoutes(app, database, authHelpers);
     smartClassroomRoutes(app, database);
     parentRoutes(app, database);
 
     // মূল রুট
     app.get("/", (req, res) => {
-      res.send("Markazul Iman Dhaka Server is Running!");
+      res.send(`${institutionConfig.name.fullEn} Server is Running!`);
     });
 
     // গ্লোবাল এরর হ্যান্ডলার (CORS ত্রুটি সহ) ও 404 Fallback

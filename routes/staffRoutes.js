@@ -9,10 +9,19 @@ const {
   STAFF_ATTENDANCE_RULES,
   MADRASA_LOCATION,
 } = require("../utils/attendanceConfig");
+const { getOffDayForDate, getOffDaysMapForMonth } = require("../utils/offDayHelpers");
+const { evaluateStaffMonthAttendance } = require("../utils/salaryDeductionHelper");
+const institutionConfig = require("../config/institutionConfig");
 
 function staffRoutes(collections, authHelpers, database) {
   const router = express.Router();
-  const { staffCollection, staffAttendanceCollection, usersCollection } = collections;
+  const {
+    staffCollection,
+    staffAttendanceCollection,
+    usersCollection,
+    offDaysCollection,
+    noticesCollection,
+  } = collections;
 
   // Helper to resolve staff user from request
   async function getStaffUser(req, body = {}) {
@@ -208,7 +217,15 @@ function staffRoutes(collections, authHelpers, database) {
         });
       }
 
-      const { dateStr: todayStr } = getDhakaTime();
+      const dhakaNow = getDhakaTime();
+      const todayStr = dhakaNow.dateStr;
+
+      const reqYear =
+        parseInt(String(req.query.year || "").trim(), 10) || dhakaNow.year;
+      const reqMonth =
+        parseInt(String(req.query.month || "").trim(), 10) || dhakaNow.month;
+      const safeMonth = Math.min(12, Math.max(1, reqMonth));
+      const targetMonth = `${reqYear}-${String(safeMonth).padStart(2, "0")}`;
 
       const attendanceFilter = {
         $or: [
@@ -224,11 +241,6 @@ function staffRoutes(collections, authHelpers, database) {
         ],
       };
 
-      const todayAttendance = staffAttendanceCollection
-        ? await staffAttendanceCollection.findOne(attendanceFilter)
-        : null;
-
-      const currentMonth = todayStr.substring(0, 7);
       const monthlyFilter = {
         $or: [
           ...(user.email
@@ -236,24 +248,53 @@ function staffRoutes(collections, authHelpers, database) {
             : []),
           ...(user.staffId ? [{ staffId: user.staffId }] : []),
         ],
-        date: { $regex: `^${currentMonth}` },
+        date: { $regex: `^${targetMonth}` },
       };
 
-      const monthlyLogs = staffAttendanceCollection
-        ? await staffAttendanceCollection.find(monthlyFilter).toArray()
-        : [];
+      const activeNoticesCol =
+        noticesCollection || (database ? database.collection("notices") : null);
 
-      const presentDays = monthlyLogs.filter((l) => !!l.checkInTime).length;
-      const onTimeDays = monthlyLogs.filter(
-        (l) => l.checkInStatus === "On Time",
-      ).length;
-      let totalMinutesWorked = 0;
-      monthlyLogs.forEach((l) => {
-        if (typeof l.durationMinutes === "number")
-          totalMinutesWorked += l.durationMinutes;
-      });
+      const [todayAttendance, monthlyLogs, offDaysMap, recentNotices] =
+        await Promise.all([
+          staffAttendanceCollection
+            ? staffAttendanceCollection.findOne(attendanceFilter)
+            : Promise.resolve(null),
+          staffAttendanceCollection
+            ? staffAttendanceCollection
+                .find(monthlyFilter)
+                .sort({ date: -1 })
+                .toArray()
+            : Promise.resolve([]),
+          offDaysCollection
+            ? getOffDaysMapForMonth(offDaysCollection, targetMonth)
+            : Promise.resolve(new Map()),
+          activeNoticesCol
+            ? activeNoticesCol
+                .find({
+                  $or: [
+                    { audienceType: { $exists: false } },
+                    { audienceType: "public" },
+                    { audienceType: "staff" },
+                  ],
+                })
+                .sort({ createdAt: -1, date: -1 })
+                .limit(5)
+                .toArray()
+                .catch(() => [])
+            : Promise.resolve([]),
+        ]);
 
       const profileData = user.staffProfile || {};
+      const salarySummary = evaluateStaffMonthAttendance({
+        logs: monthlyLogs,
+        yearNum: reqYear,
+        monthNum: safeMonth,
+        todayStr,
+        offDaysMap,
+        joiningDate: profileData.joiningDate || "",
+        profileDoc: profileData,
+      });
+
       res.status(200).json({
         success: true,
         profile: {
@@ -302,15 +343,28 @@ function staffRoutes(collections, authHelpers, database) {
           status: profileData.status || "active",
         },
         stats: {
-          month: currentMonth,
-          presentDays,
-          onTimeDays,
-          totalHoursWorked: Math.round((totalMinutesWorked / 60) * 10) / 10,
-          onTimeRate:
-            presentDays > 0
-              ? Math.round((onTimeDays / presentDays) * 100)
-              : 100,
+          month: targetMonth,
+          totalWorkingDays: salarySummary.totalWorkingDays,
+          presentDays: salarySummary.presentDays,
+          onTimeDays: salarySummary.onTimeDays,
+          absentDays: salarySummary.absentDays,
+          lateDays: salarySummary.lateDays,
+          lateConvertedAbsents: salarySummary.lateConvertedAbsents,
+          effectiveAbsentDays: salarySummary.effectiveAbsentDays,
+          approvedLeaveDays: salarySummary.approvedLeaveDays,
+          totalHoursWorked: salarySummary.totalHoursWorked,
+          onTimeRate: salarySummary.onTimeRate,
         },
+        salarySummary,
+        recentAttendanceLogs: monthlyLogs.slice(0, 10),
+        recentNotices: recentNotices.map((n) => ({
+          id: n._id ? String(n._id) : "",
+          title: n.title || "",
+          description: n.description || n.content || "",
+          category: n.category || "general",
+          date: n.date || n.createdAt || null,
+          fileUrl: n.fileUrl || n.attachmentUrl || "",
+        })),
         todayAttendance: todayAttendance || null,
       });
     } catch (error) {
@@ -318,6 +372,88 @@ function staffRoutes(collections, authHelpers, database) {
       res.status(500).json({
         success: false,
         message: "স্টাফ প্রোফাইল লোড করতে ব্যর্থ হয়েছে।",
+        error: error.message,
+      });
+    }
+  });
+
+  /**
+   * 2.0.1 GET /api/staff/salary?month=MM&year=YYYY
+   * Dedicated live monthly salary & attendance deduction payslip API for logged-in Staff
+   */
+  router.get("/api/staff/salary", async (req, res) => {
+    try {
+      const user = await getStaffUser(req);
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: "স্টাফ তথ্য পাওয়া যায়নি। অনুগ্রহ করে লগইন করুন।",
+        });
+      }
+
+      const dhakaNow = getDhakaTime();
+      const todayStr = dhakaNow.dateStr;
+      const yearNum =
+        parseInt(String(req.query.year || "").trim(), 10) || dhakaNow.year;
+      const monthNum =
+        parseInt(String(req.query.month || "").trim(), 10) || dhakaNow.month;
+      const safeMonth = Math.min(12, Math.max(1, monthNum));
+      const monthKey = `${yearNum}-${String(safeMonth).padStart(2, "0")}`;
+
+      const staffFilterOr = [
+        ...(user.email
+          ? [{ staffEmail: { $regex: new RegExp(`^${user.email}$`, "i") } }]
+          : []),
+        ...(user.staffId ? [{ staffId: user.staffId }] : []),
+      ];
+
+      const [monthlyLogs, offDaysMap] = await Promise.all([
+        staffAttendanceCollection && staffFilterOr.length > 0
+          ? staffAttendanceCollection
+              .find({
+                $or: staffFilterOr,
+                date: { $regex: `^${monthKey}-` },
+              })
+              .sort({ date: 1 })
+              .toArray()
+          : Promise.resolve([]),
+        offDaysCollection
+          ? getOffDaysMapForMonth(offDaysCollection, monthKey)
+          : Promise.resolve(new Map()),
+      ]);
+
+      const profileData = user.staffProfile || {};
+      const salary = evaluateStaffMonthAttendance({
+        logs: monthlyLogs,
+        yearNum,
+        monthNum: safeMonth,
+        todayStr,
+        offDaysMap,
+        joiningDate: profileData.joiningDate || "",
+        profileDoc: profileData,
+      });
+
+      return res.status(200).json({
+        success: true,
+        staff: {
+          id: user.id,
+          fullName: profileData.fullName || user.name || "",
+          nameEnglish: profileData.nameEnglish || "",
+          staffId: profileData.staffId || user.staffId || "",
+          designation: profileData.designation || user.designation || "স্টাফ",
+          department: profileData.department || "সাধারণ প্রশাসন",
+          email: user.email || "",
+          phone: profileData.phone || "",
+          joiningDate: profileData.joiningDate || "",
+          bankAccount: profileData.bankAccount || {},
+        },
+        salary,
+      });
+    } catch (error) {
+      console.error("GET /api/staff/salary error:", error);
+      return res.status(500).json({
+        success: false,
+        message: "বেতন ও কর্তনের তথ্য লোড করতে সমস্যা হয়েছে।",
         error: error.message,
       });
     }
@@ -378,7 +514,7 @@ function staffRoutes(collections, authHelpers, database) {
           finalStaffId = existing.staffId;
         } else {
           const count = await staffCollection.countDocuments();
-          finalStaffId = "ID NO-AIM ST-" + String(count + 1).padStart(3, "0");
+          finalStaffId = `ID NO-${institutionConfig.name.short} ST-${String(count + 1).padStart(3, "0")}`;
         }
       }
 
@@ -1011,7 +1147,7 @@ function staffRoutes(collections, authHelpers, database) {
 
       const staffList = rawStaff.map((s, index) => {
         const idStr = s._id ? s._id.toString() : "staff-" + (index + 1);
-        const fallbackStaffId = "ID NO-AIM ST-" + String(index + 1).padStart(3, "0");
+        const fallbackStaffId = `ID NO-${institutionConfig.name.short} ST-${String(index + 1).padStart(3, "0")}`;
 
         return {
           _id: idStr,
@@ -1071,7 +1207,7 @@ function staffRoutes(collections, authHelpers, database) {
 
       const count = await staffCollection.countDocuments();
       const staffId =
-        body.staffId || `ID NO-AIM ST-${String(count + 1).padStart(3, "0")}`;
+        body.staffId || `ID NO-${institutionConfig.name.short} ST-${String(count + 1).padStart(3, "0")}`;
 
       const newDoc = {
         fullName: body.fullName.trim(),
@@ -1222,14 +1358,17 @@ function staffRoutes(collections, authHelpers, database) {
 
       // Monthly Summary
       if (monthParam) {
-        const logs = await staffAttendanceCollection
-          .find({ date: { $regex: `^${monthParam}` } })
-          .toArray();
+        const [logs, offDaysMap] = await Promise.all([
+          staffAttendanceCollection
+            .find({ date: { $regex: `^${monthParam}` } })
+            .toArray(),
+          getOffDaysMapForMonth(offDaysCollection, monthParam),
+        ]);
 
         const distinctDates = Array.from(
-          new Set(logs.map((l) => l.date)),
+          new Set(logs.map((l) => l.date).filter((d) => !offDaysMap.has(d))),
         ).sort();
-        const totalWorkingDays = distinctDates.length || 1;
+        const totalWorkingDays = distinctDates.length || 0;
 
         const logsByStaffId = new Map();
         logs.forEach((l) => {
@@ -1269,6 +1408,7 @@ function staffRoutes(collections, authHelpers, database) {
             lateDays,
             earlyExitDays,
             absentDays,
+            offDaysCount: offDaysMap.size,
             attendanceRate,
             lateComments: staffLogs
               .filter((l) => l.checkInComment)
@@ -1284,19 +1424,23 @@ function staffRoutes(collections, authHelpers, database) {
           month: monthParam,
           totalStaff: totalStaffCount,
           totalWorkingDays,
+          offDaysCount: offDaysMap.size,
           summary,
           staffSummary: summary,
         });
       }
 
       // Daily Attendance
-      const attendanceLogs = await staffAttendanceCollection
-        .find({ date: targetDate })
-        .toArray();
+      const [attendanceLogs, instOffDay] = await Promise.all([
+        staffAttendanceCollection.find({ date: targetDate }).toArray(),
+        getOffDayForDate(offDaysCollection, targetDate),
+      ]);
 
+      const isOffDay = Boolean(instOffDay);
       const presentStaff = attendanceLogs.filter((log) => !!log.checkInTime);
       const presentCount = presentStaff.length;
-      const absentCount = Math.max(0, totalStaffCount - presentCount);
+      const absentCount = isOffDay ? 0 : Math.max(0, totalStaffCount - presentCount);
+      const offDayCount = isOffDay ? Math.max(0, totalStaffCount - presentCount) : 0;
       const onTimeCount = attendanceLogs.filter(
         (log) => log.checkInStatus === "On Time",
       ).length;
@@ -1315,6 +1459,12 @@ function staffRoutes(collections, authHelpers, database) {
         const attendance =
           attendanceMap.get(staff.staffId) ||
           (staff.email ? attendanceMap.get(staff.email.toLowerCase()) : null);
+        const hasCheckedIn = !!attendance?.checkInTime;
+        const resolvedStatus = hasCheckedIn
+          ? attendance.checkInStatus || "On Time"
+          : isOffDay
+            ? "Off Day"
+            : "Absent";
 
         return {
           staffId: staff.staffId,
@@ -1325,9 +1475,18 @@ function staffRoutes(collections, authHelpers, database) {
           email: staff.email,
           profileImage: staff.profileImage,
           date: targetDate,
-          hasCheckedIn: !!attendance?.checkInTime,
+          isOffDay,
+          offDayTitle: instOffDay?.title || null,
+          attendanceStatus: hasCheckedIn
+            ? resolvedStatus === "Late"
+              ? "LATE"
+              : "PRESENT"
+            : isOffDay
+              ? "OFF_DAY"
+              : "ABSENT",
+          hasCheckedIn,
           checkInTime: attendance?.checkInTime || null,
-          checkInStatus: attendance?.checkInStatus || "Absent",
+          checkInStatus: resolvedStatus,
           checkInComment: attendance?.checkInComment || null,
           hasCheckedOut: !!attendance?.checkOutTime,
           checkOutTime: attendance?.checkOutTime || null,
@@ -1352,25 +1511,30 @@ function staffRoutes(collections, authHelpers, database) {
       if (statusFilter === "present") {
         filteredList = filteredList.filter((s) => s.hasCheckedIn);
       } else if (statusFilter === "absent") {
-        filteredList = filteredList.filter((s) => !s.hasCheckedIn);
+        filteredList = filteredList.filter((s) => s.attendanceStatus === "ABSENT");
       } else if (statusFilter === "onTime") {
         filteredList = filteredList.filter(
           (s) => s.checkInStatus === "On Time",
         );
       } else if (statusFilter === "late") {
         filteredList = filteredList.filter((s) => s.checkInStatus === "Late");
+      } else if (statusFilter === "offDay") {
+        filteredList = filteredList.filter((s) => s.attendanceStatus === "OFF_DAY");
       }
 
       res.status(200).json({
         success: true,
         date: targetDate,
         isToday: targetDate === todayStr,
+        isOffDay,
+        offDayInfo: instOffDay || null,
         metrics: {
           totalStaff: totalStaffCount,
           presentToday: presentCount,
           absentToday: absentCount,
           onTimeToday: onTimeCount,
           lateToday: lateCount,
+          offDayToday: offDayCount,
         },
         attendanceList: filteredList,
       });
