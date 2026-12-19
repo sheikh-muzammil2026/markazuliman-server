@@ -2,8 +2,8 @@
  * ==============================================================================
  * CENTRALIZED BACKEND INSTITUTION CONFIGURATION (White-Label Template)
  * ==============================================================================
- * Configure per-madrasah backend settings via environment variables or by editing
- * the defaults below. Eliminates hardcoded institution strings across the server.
+ * Single source of truth for all non-secret backend institution settings.
+ * Only environment-specific secrets and runtime URLs live in `.env`.
  * ==============================================================================
  */
 
@@ -15,73 +15,86 @@ const parseCsv = (raw, fallback = []) => {
     .filter(Boolean);
 };
 
+const dbName = process.env.MONGODB_DB_NAME || "markazulimandhaka";
+
 const institutionConfig = {
-  dbName: process.env.MONGODB_DB_NAME || "markazulimandhaka",
+  dbName,
 
   name: {
-    bn: process.env.INSTITUTION_NAME_BN || "মারকাযুল ঈমান ঢাকা",
-    en: process.env.INSTITUTION_NAME_EN || "Markazul Iman Dhaka",
-    ar: process.env.INSTITUTION_NAME_AR || "مركز الإيمان دكا",
-    short: process.env.INSTITUTION_SHORT || "MID",
-    shortBn: process.env.INSTITUTION_SHORT_BN || "মারকাযুল ঈমান",
-    fullBn:
-      process.env.INSTITUTION_FULL_BN ||
-      "মারকাযুল ঈমান ঢাকা — একটি বহুমুখী দ্বীনি শিক্ষা কেন্দ্র",
-    fullEn:
-      process.env.INSTITUTION_FULL_EN ||
-      "Markazul Iman Dhaka — A Multipurpose Islamic Education Center",
+    bn: "মারকাযুল ঈমান ঢাকা",
+    en: "Markazul Iman Dhaka",
+    ar: "مركز الإيمان دكا",
+    short: "MID",
+    shortBn: "মারকাযুল ঈমান",
+    fullBn: "মারকাযুল ঈমান ঢাকা — একটি বহুমুখী দ্বীনি শিক্ষা কেন্দ্র",
+    fullEn: "Markazul Iman Dhaka — A Multipurpose Islamic Education Center",
   },
 
   address: {
-    bn:
-      process.env.INSTITUTION_ADDRESS_BN ||
-      "বাড়ি# ৪৮৪, রোড# ১২, পশ্চিম নাখালপাড়া, তেজগাঁও, ঢাকা-১২১৫।",
-    en:
-      process.env.INSTITUTION_ADDRESS_EN ||
-      "House #484, Lane #12, West Nakhalpara, Tejgaon, Dhaka-1215.",
-    shortBn:
-      process.env.INSTITUTION_SHORT_ADDRESS_BN ||
-      "পশ্চিম নাখালপাড়া, তেজগাঁও, ঢাকা",
-    campusAddressBn:
-      process.env.INSTITUTION_CAMPUS_ADDRESS_BN ||
-      "পশ্চিম নাখালপাড়া, তেজগাঁও, ঢাকা-১২১৫",
+    bn: "বাড়ি# ৪৮৪, রোড# ১২, পশ্চিম নাখালপাড়া, তেজগাঁও, ঢাকা-১২১৫।",
+    en: "House #484, Lane #12, West Nakhalpara, Tejgaon, Dhaka-1215.",
+    shortBn: "পশ্চিম নাখালপাড়া, তেজগাঁও, ঢাকা",
+    campusAddressBn: "পশ্চিম নাখালপাড়া, তেজগাঁও, ঢাকা-১২১৫",
   },
 
   contacts: {
-    phone: process.env.INSTITUTION_PHONE || "01644-968911",
-    email: process.env.INSTITUTION_EMAIL || "info@markazulimandhaka.com", // TODO: Update with official email
-    noReplyEmail:
-      process.env.SMTP_NO_REPLY || "no-reply@markazulimandhaka.com",
-    website: process.env.INSTITUTION_WEBSITE || "https://markazulimandhaka.com", // TODO: Confirm domain
+    phone: "01644-968911",
+    email: "info@markazulimandhaka.com", // TODO: Update with official email
+    noReplyEmail: "no-reply@markazulimandhaka.com",
+    website: "https://markazulimandhaka.com", // TODO: Confirm domain
+    portalEmailDomain:
+      process.env.PORTAL_EMAIL_DOMAIN || `portal.${dbName}.local`,
   },
 
   branding: {
-    primaryColor: process.env.BRAND_PRIMARY_COLOR || "#0D47A1",
-    primaryDarkColor: process.env.BRAND_PRIMARY_DARK_COLOR || "#082C66",
-    accentColor: process.env.BRAND_ACCENT_COLOR || "#2196F3",
-    surfaceTintColor: process.env.BRAND_SURFACE_TINT_COLOR || "#E3F2FD",
+    primaryColor: "#0D47A1",
+    primaryDarkColor: "#082C66",
+    accentColor: "#2196F3",
+    surfaceTintColor: "#E3F2FD",
+  },
+
+  assets: {
+    principalSignature: "/principal-signature.png",
+    controllerSignature: "/controller-signature.png",
+  },
+
+  uploads: {
+    cloudinaryRootFolder: "uploads",
+  },
+
+  finance: {
+    openingDate: "2026-10-01",
+    openingMonth: "2026-10",
+    defaultAccountNumber: "", // TODO: Provide default bank account number
+    funds: [
+      {
+        fundKey: "general_fund",
+        nameSuffix: "",
+        nameBn: "জেনারেল ব্যাংক হিসাব",
+        accountNumber: "", // TODO: Provide account number
+        openingBalance: 0,
+        isActive: true,
+        isDefault: true,
+        headKeywords: ["জেনারেল"],
+      },
+      // TODO: Add Future, Donation, Zakat, or Yeatim fund accounts if applicable
+    ],
   },
 
   campus: {
-    latitude: parseFloat(process.env.MADRASA_LAT || "23.7662"), // TODO: Verify exact GPS lat
-    longitude: parseFloat(process.env.MADRASA_LNG || "90.3982"), // TODO: Verify exact GPS lng
-    radiusMeters: parseFloat(process.env.MADRASA_RADIUS || "200"),
-    maxAllowedAccuracyMeters: parseFloat(
-      process.env.MADRASA_MAX_ACCURACY || "500"
-    ),
-    accuracyToleranceMeters: parseFloat(
-      process.env.MADRASA_ACCURACY_TOLERANCE || "50"
-    ),
-    nameBn:
-      process.env.INSTITUTION_CAMPUS_NAME_BN ||
-      "মারকাযুল ঈমান ঢাকা ক্যাম্পাস",
-    timezone: process.env.INSTITUTION_TIMEZONE || "Asia/Dhaka",
+    latitude: 23.7662, // TODO: Verify exact GPS lat
+    longitude: 90.3982, // TODO: Verify exact GPS lng
+    radiusMeters: 200,
+    maxAllowedAccuracyMeters: 500,
+    accuracyToleranceMeters: 50,
+    nameBn: "মারকাযুল ঈমান ঢাকা ক্যাম্পাস",
+    timezone: "Asia/Dhaka",
   },
 
   academics: {
-    currentSessionBn: process.env.ACADEMIC_YEAR_BN || "২০২৬",
-    currentSessionEn: process.env.ACADEMIC_YEAR_EN || "2026",
-    defaultExamNameBn: process.env.DEFAULT_EXAM_NAME_BN || "২য় সাময়িক পরীক্ষা",
+    currentSessionBn: "২০২৬",
+    currentSessionEn: "2026",
+    defaultExamNameBn: "২য় সাময়িক পরীক্ষা",
     strictClassOrder: [
       "প্লে",
       "নার্সারি",
@@ -98,6 +111,22 @@ const institutionConfig = {
     ],
   },
 
+  assistant: {
+    chatModel: "gemini-2.5-flash",
+    featuresBn:
+      "ইসলামী ও জেনারেল উভয় শিক্ষায়ই সমন্বিত আধুনিক সিলেবাসে পাঠদান। Arabic ও English Spoken আবশ্যক, তিন ভাষার হাতের লেখার আলাদা ক্লাস এবং নিরাপদ ও পরিচ্ছন্ন পরিবেশে পৃথক বালক ও বালিকা শাখা।",
+    departmentsBn: [
+      "প্রি-হিফজ, হিফজ ও হিফজ রিভিশন বিভাগ: দ্বিতীয় শ্রেণির মধ্যে পূর্ণ কুরআন খতম ও পঞ্চম শ্রেণির মধ্যে হাফেজ হওয়ার লক্ষ্য।",
+      "কিতাব ও কিন্ডারগার্টেন বিভাগ: শিশু (প্লে) থেকে ৫ম শ্রেণি পর্যন্ত (আলেম ও আলেমা কোর্সসহ)।",
+      "আফটার স্কুল মাকতাব ও আফটার স্কুল হিফজ: স্কুল শিক্ষার্থীদের জন্য দৈনিক ১ ঘণ্টা করে ৫টি ব্যাচে পাঠদান।",
+      "বড়দের কুরআন ও দ্বীন শিক্ষা কোর্স এবং স্বল্পকালীন ও মৌসুমি কোর্স (ভ্যাকেশন কোর্স, রমযান কোর্স ও মাস্তুরাত মাকতাব)।",
+    ],
+    coCurricularBn:
+      "শিক্ষার্থীর মেধা বিকাশ ও সামাজিক মূল্যবোধ তৈরির লক্ষ্যে সাংস্কৃতিক কর্মশালা এবং ভালোবাসা ও যত্নের সাথে আদব, আখলাক ও শিষ্টাচারের আমলী শিক্ষাদান।",
+    admissionProcessBn:
+      "শিশু থেকে ৫ম শ্রেণি (কিতাব ও কিন্ডারগার্টেন), প্রি-হিফজ, হিফজ ও ব্যাচভিত্তিক আফটার স্কুল মাকতাবে ভর্তি চলছে। অনলাইন ভর্তি ফরম সাইট থেকেই পূরণ করা যায়।",
+  },
+
   cors: {
     allowedOrigins: parseCsv(process.env.CORS_ALLOWED_ORIGINS, [
       "http://localhost:3000",
@@ -106,10 +135,7 @@ const institutionConfig = {
       "https://markazulimandhaka.com",
       "https://www.markazulimandhaka.com",
     ]),
-    allowedDomainSuffixes: parseCsv(process.env.CORS_ALLOWED_SUFFIXES, [
-      ".markazulimandhaka.com",
-      ".vercel.app",
-    ]),
+    allowedDomainSuffixes: [".markazulimandhaka.com", ".vercel.app"],
   },
 };
 
