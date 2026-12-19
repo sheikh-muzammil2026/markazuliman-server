@@ -4,7 +4,7 @@ const express = require("express");
 const cors = require("cors");
 
 // 1. Config & Utilities
-// const { corsOptions, handlePreflight } = require("./config/corsOptions");
+const { corsOptions, handlePreflight } = require("./config/corsOptions");
 const { connectDB } = require("./config/db");
 const institutionConfig = require("./config/institutionConfig");
 const { createAuthHelpers } = require("./utils/authHelpers");
@@ -47,69 +47,102 @@ const app = express();
 const port = process.env.PORT || 8000;
 
 // Global Middleware Configurations
-app.use(cors());
-// app.use(handlePreflight);
+app.use(handlePreflight);
+app.use(cors(corsOptions));
 app.use(express.json());
 
-async function run() {
+// মূল রুট (হেলথ চেক)
+app.get("/", (req, res) => {
+  res.send(`${institutionConfig.name.fullEn} Server is Running!`);
+});
+
+let mountedRouter = null;
+let initPromise = null;
+
+async function initializeApp() {
+  if (mountedRouter) return mountedRouter;
+
+  if (!initPromise) {
+    initPromise = (async () => {
+      const { database, collections } = await connectDB();
+      const authHelpers = createAuthHelpers(collections);
+
+      const router = express.Router();
+
+      // গ্লোবাল CRUD অডিট লগ মিডলওয়্যার (সকল CREATE / UPDATE / DELETE অপারেশন অটো-রেকর্ড করে)
+      router.use(createAuditMiddleware(database, collections, authHelpers));
+
+      // Mount Modular Domain Feature Routers
+      router.use(studentRoutes(collections, authHelpers, database));
+      router.use(admissionRoutes(collections, authHelpers, database));
+      router.use(admitCardRoutes(collections, authHelpers, database));
+      router.use(attendanceRoutes(collections, authHelpers, database));
+      router.use(examRoutes(collections, authHelpers, database));
+      router.use(galleryRoutes(collections, authHelpers, database));
+      router.use(financeRoutes(collections, authHelpers, database));
+      router.use(teacherRoutes(collections, authHelpers, database));
+      router.use(staffRoutes(collections, authHelpers, database));
+      router.use(userRoutes(collections, authHelpers, database));
+      router.use(authRoutes(collections, authHelpers, database));
+      router.use(routineRoutes(collections, authHelpers, database));
+      router.use(syllabusRoutes(collections, authHelpers, database));
+      router.use(resultRoutes(collections, authHelpers, database));
+      router.use(parentFeedbackRoutes(collections, authHelpers, database));
+      router.use(adminDashboardRoutes(collections, authHelpers, database));
+      router.use(assistantRoutes(collections, authHelpers, database));
+      router.use(portalRoutes(collections, authHelpers, database));
+      router.use(classTeacherRoutes(collections, authHelpers, database));
+      router.use(auditLogRoutes(collections, authHelpers, database));
+      router.use(uploadRoutes(collections, authHelpers, database));
+      router.use(verifyRoutes(collections, authHelpers, database));
+      router.use(certificateRoutes(collections, authHelpers, database));
+      router.use(leaveApplicationRoutes(collections, authHelpers, database));
+
+      // Mount Existing Domain Modules
+      administrationRoutes(router, database);
+      noticeRoutes(router, database, authHelpers);
+      smartClassroomRoutes(router, database);
+      parentRoutes(router, database);
+
+      mountedRouter = router;
+      return mountedRouter;
+    })().catch((error) => {
+      initPromise = null;
+      console.error("MongoDB কানেকশন / রাউটার ইনিশিয়ালাইজেশন ত্রুটি:", error);
+      throw error;
+    });
+  }
+
+  return initPromise;
+}
+
+// Serverless cold-start safe middleware: ensures DB & routers are initialized once before routing
+async function ensureInitialized(req, res, next) {
   try {
-    // Database Connection (স্বয়ংক্রিয় রিট্রাই সহ)
-    const { database, collections } = await connectDB();
-
-    // অথেনটিকেশন ও আরবেক (RBAC) হেল্পার
-    const authHelpers = createAuthHelpers(collections);
-
-    // গ্লোবাল CRUD অডিট লগ মিডলওয়্যার (সকল CREATE / UPDATE / DELETE অপারেশন অটো-রেকর্ড করে)
-    app.use(createAuditMiddleware(database, collections, authHelpers));
-
-    // Mount Modular Domain Feature Routers
-    app.use(studentRoutes(collections, authHelpers, database));
-    app.use(admissionRoutes(collections, authHelpers, database));
-    app.use(admitCardRoutes(collections, authHelpers, database));
-    app.use(attendanceRoutes(collections, authHelpers, database));
-    app.use(examRoutes(collections, authHelpers, database));
-    app.use(galleryRoutes(collections, authHelpers, database));
-    app.use(financeRoutes(collections, authHelpers, database));
-    app.use(teacherRoutes(collections, authHelpers, database));
-    app.use(staffRoutes(collections, authHelpers, database));
-    app.use(userRoutes(collections, authHelpers, database));
-    app.use(authRoutes(collections, authHelpers, database));
-    app.use(routineRoutes(collections, authHelpers, database));
-    app.use(syllabusRoutes(collections, authHelpers, database));
-    app.use(resultRoutes(collections, authHelpers, database));
-    app.use(parentFeedbackRoutes(collections, authHelpers, database));
-    app.use(adminDashboardRoutes(collections, authHelpers, database));
-    app.use(assistantRoutes(collections, authHelpers, database));
-    app.use(portalRoutes(collections, authHelpers, database));
-    app.use(classTeacherRoutes(collections, authHelpers, database));
-    app.use(auditLogRoutes(collections, authHelpers, database));
-    app.use(uploadRoutes(collections, authHelpers, database));
-    app.use(verifyRoutes(collections, authHelpers, database));
-    app.use(certificateRoutes(collections, authHelpers, database));
-    app.use(leaveApplicationRoutes(collections, authHelpers, database));
-
-    // Mount Existing Domain Modules
-    administrationRoutes(app, database);
-    noticeRoutes(app, database, authHelpers);
-    smartClassroomRoutes(app, database);
-    parentRoutes(app, database);
-
-    // মূল রুট
-    app.get("/", (req, res) => {
-      res.send(`${institutionConfig.name.fullEn} Server is Running!`);
-    });
-
-    // গ্লোবাল এরর হ্যান্ডলার (CORS ত্রুটি সহ) ও 404 Fallback
-    app.use(notFoundHandler);
-    app.use(errorHandler);
-
-    // সার্ভার চালুকরণ (MongoDB কানেকশনের পর)
-    app.listen(port, () => {
-      console.log(`Server is running on port: ${port}`);
-    });
+    const router = await initializeApp();
+    return router(req, res, next);
   } catch (error) {
-    console.error("MongoDB কানেকশন ত্রুটি:", error);
+    return next(error);
   }
 }
 
-run().catch(console.dir);
+app.use(ensureInitialized);
+
+// গ্লোবাল এরর হ্যান্ডলার (CORS ত্রুটি সহ) ও 404 Fallback
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+// লোকাল সার্ভার চালুকরণ (Vercel Serverless পরিবেশে app.listen চালানো হবে না)
+if (!process.env.VERCEL && require.main === module) {
+  initializeApp()
+    .then(() => {
+      app.listen(port, () => {
+        console.log(`Server is running on port: ${port}`);
+      });
+    })
+    .catch((error) => {
+      console.error("MongoDB কানেকশন ত্রুটি:", error);
+    });
+}
+
+module.exports = app;

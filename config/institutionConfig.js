@@ -130,6 +130,7 @@ const institutionConfig = {
   cors: {
     allowedOrigins: parseCsv(process.env.CORS_ALLOWED_ORIGINS, [
       "http://localhost:3000",
+      "https://markazuliman-ol8d.vercel.app",
       "https://markazulimandhaka.vercel.app",
       "https://markazuliman-server.vercel.app",
       "https://markazulimandhaka.com",
